@@ -1,6 +1,7 @@
 import numpy as np
 from matplotlib import pyplot as plt
 
+# Written By Frederik B B Jepsen
 
 class cca_test_analyser():
     """
@@ -18,11 +19,11 @@ class cca_test_analyser():
 
     """
 
-    def __init__(self,log_file : str,handover_intervals :list = None):
+    def __init__(self,log_file : str,handover_intervals :list = 0):
 
         self.TIMESCALE = 10**3 # ms
 
-        self.HANDOVER_INTERVAL = 15*self.TIMESCALE # Currently measurements in log are in us
+        self.HANDOVER_INTERVAL = 1*self.TIMESCALE # Currently measurements in log are in us
 
         self.raw_data = np.loadtxt(log_file,skiprows=1,dtype=int,delimiter=",")    
 
@@ -36,10 +37,12 @@ class cca_test_analyser():
 
         self.raw_data = self.raw_data[self.raw_data[:,0] >=0]
 
+        # Ignores the last second, where a new TCP-stream is made from Iperf-server to client.
+        self.raw_data = self.raw_data[self.raw_data[:,0] <= self.raw_data[-1,0] -1*self.TIMESCALE]
 
 
         # Handover needs to accept an offset of a few hundres miliseconds, because the odds of having a log excactly evert 15th seconds is low.
-        if type(handover_intervals) != None:
+        if type(handover_intervals) != int:
             #self.handover_intervals = handover_intervals
 
             # Only save important things
@@ -98,6 +101,7 @@ class cca_test_analyser():
 
             # Calculation time
             res = (self.raw_data[interval_stop,BYTES_ACKED]-self.raw_data[interval_start,BYTES_ACKED])/((self.raw_data[interval_stop,TIMESTAMP]-self.raw_data[interval_start,TIMESTAMP])*(1/self.TIMESCALE)) # B/s
+
 
             byte_rates[i] = res
 
@@ -169,7 +173,6 @@ class cca_test_analyser():
         self.cwnd_means = cwnd_means
 
         return cwnd_means
-#print(arr/20)
 
 
 if __name__ == "__main__":
@@ -180,7 +183,7 @@ if __name__ == "__main__":
 
     handovers = np.load("Handover_times.npy")
 
-    cubic_test = cca_test_analyser("test_logs/cubic.log",handovers)
+    cubic_test = cca_test_analyser("test_logs/cubic.log")
 
     cubic_test.calc_goodput(0)
     cubic_test.calc_packet_loss()
