@@ -5,7 +5,7 @@ from matplotlib import pyplot as plt
 
 class cca_test_analyser():
     """
-    ### Analyses the log file from our iperftest
+    ### Analyzes the log file from our iperftest
 
     The log files are made by our bpftrace files.
 
@@ -19,11 +19,17 @@ class cca_test_analyser():
 
     """
 
-    def __init__(self,log_file : str,handover_intervals :list = 0):
+    def __init__(self,log_file : str,name : str,handover_intervals :list = 0):
+        """
+        TODO Write description.
+        """
 
+        self.SAMPLE_INTERVAL = 1 # s
         self.TIMESCALE = 10**3 # ms
+        self.HANDOVER_INTERVAL = self.SAMPLE_INTERVAL*self.TIMESCALE # Currently measurements in log are in ms
+        self.name = name
 
-        self.HANDOVER_INTERVAL = 1*self.TIMESCALE # Currently measurements in log are in us
+
 
         self.raw_data = np.loadtxt(log_file,skiprows=1,dtype=int,delimiter=",")    
 
@@ -66,6 +72,26 @@ class cca_test_analyser():
 
         pass
 
+        self.time_stamps = self._calc_timestamps()
+
+
+    def _calc_timestamps(self):
+        """
+        To calculate the timestamps of every interval we take the average of
+        """
+
+        time_stamps = np.zeros(len(self.handover_index)-1)
+
+        for i in range(0,len(self.handover_index)-1):
+            interval_start = self.handover_index[i]
+            interval_stop = self.handover_index[i+1]
+
+            res = np.median(self.raw_data[interval_start:interval_stop+1,0])
+
+            time_stamps[i] = res
+
+        return time_stamps
+
 
     def calc_goodput(self,over_interval: int = 0,OUTPUT_TIMESCALE = 10**6):
         """
@@ -80,15 +106,10 @@ class cca_test_analyser():
         
         """
 
-        # 0 = Timestamp
-        # 1 = bytes_acked
+        # TODO Also add a timestamp for the effected sample (take the middle point)
 
         TIMESTAMP = 0
         BYTES_ACKED = 1
-
-        #TODO remember to converts from BYTES to bits.
-
-        pass
 
         byte_rates = np.zeros(len(self.handover_index)-1)
 
@@ -101,6 +122,7 @@ class cca_test_analyser():
 
             # Calculation time
             res = (self.raw_data[interval_stop,BYTES_ACKED]-self.raw_data[interval_start,BYTES_ACKED])/((self.raw_data[interval_stop,TIMESTAMP]-self.raw_data[interval_start,TIMESTAMP])*(1/self.TIMESCALE)) # B/s
+
 
 
             byte_rates[i] = res
@@ -154,12 +176,9 @@ class cca_test_analyser():
         
         
         cwnd_means = np.zeros(len(self.handover_index)-1)
-        
-        last_timestamp = np.where(self.raw_data[:,TIMESTAMP] >= self.handover_index[0])[0][0]
-    
+            
         for i in range(0,len(self.handover_index)-1):
     
-
             interval_start = self.handover_index[i]
             interval_stop = self.handover_index[i+1]
             
@@ -175,6 +194,86 @@ class cca_test_analyser():
         return cwnd_means
 
 
+def plot_ecdf_Goodput(data : list):
+    """
+    Make A boxplot with custom percentiles, ()
+    """
+
+    # TODO Make this more manual, so it is clear where we surpas 1% lowest.
+
+    #x_ticks = [0.00,0.01,0.1,0,2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0]
+
+    fig, ax = plt.subplots()
+
+    for x in data:
+        ax.ecdf(x.Mbit_rates,label= x.name+f" ({x.SAMPLE_INTERVAL}s samples)",orientation="horizontal")
+    ax.set_title("Goodput intervals")
+    ax.set_xlabel("Cummulative amount (%)")
+    ax.set_ylabel("Bytes Acked over time (Mbit/s)")
+    ax.set_xticks(np.linspace(0,1,11),labels=np.linspace(0,100,11,dtype=int))
+    ax.grid()
+    fig.legend()
+    
+    plt.show()
+
+    pass
+
+def plot_min_goodput_interval(data,samples = 15):
+    pass
+
+    fig,ax = plt.subplots(2)
+
+
+    for x in data:
+
+        min_goodput = np.zeros(len(x.Mbit_rates)//samples)
+        min_goodput_timestamp = np.zeros(len(x.Mbit_rates)//samples)
+
+        for i in range(0,x.Mbit_rates.shape[0]//samples):
+
+            t = np.where(np.min(x.Mbit_rates[i*samples:(i+1)*samples]) == x.Mbit_rates[i*samples:(i+1)*samples])[0]
+
+
+            min_goodput[i] = x.Mbit_rates[i*samples+t]
+            min_goodput_timestamp[i] = x.time_stamps[i*samples+t]
+
+        pass
+
+        ax[0].plot(min_goodput_timestamp/1000,min_goodput,label=x.name)
+
+        # For the whole array
+        ax[1].plot(x.time_stamps/1000,x.Mbit_rates,label=x.name)
+    ax[0].grid()
+    ax[1].grid()
+
+    ax[0].set_title(f"Minimum bandwith in {samples}s intervals")
+    ax[1].set_title(f"Bandwith over time.")
+
+
+    ax[0].set_xlabel("Time (seconds)")
+    ax[1].set_xlabel("Time (seconds)")
+
+    ax[0].set_ylabel("Bandwitdh (Mb/s)")
+    ax[1].set_ylabel("Bandwitdh (Mb/s)")
+
+    fig.legend()
+
+    plt.show()
+
+
+
+def plot_retrainsmissions(data):
+    pass
+
+    fig,ax = plt.subplots()
+
+    for x in data:
+        pass
+        ax.plot(x.time_stamps/1000,x.packet_loss,label=x.name)
+
+    plt.show()
+
+
 if __name__ == "__main__":
 
     # TODO Implements args for file location.
@@ -183,8 +282,26 @@ if __name__ == "__main__":
 
     handovers = np.load("Handover_times.npy")
 
-    cubic_test = cca_test_analyser("test_logs/cubic.log")
+    cubic_test = cca_test_analyser("test_logs/cubic.csv","Standard Cubic")
 
     cubic_test.calc_goodput(0)
     cubic_test.calc_packet_loss()
     cubic_test.calc_mean_cwnd()
+
+    """
+    bbr_test = cca_test_analyser("test_logs/bbr.csv","Std BBRv1")
+    bbr_test.calc_goodput(0)
+    bbr_test.calc_packet_loss()
+    bbr_test.calc_mean_cwnd()
+    """
+
+    cubic_interval = cca_test_analyser("test_logs/cubic_interval.csv", "Cubic_Interval")
+    cubic_interval.calc_goodput(0)
+    cubic_interval.calc_packet_loss()
+    cubic_interval.calc_mean_cwnd()
+
+    plot_retrainsmissions([cubic_test,cubic_interval])
+
+    plot_min_goodput_interval([cubic_test,cubic_interval])    
+
+    plot_ecdf_Goodput([cubic_test,cubic_interval])
