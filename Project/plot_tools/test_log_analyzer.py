@@ -1,6 +1,7 @@
 import numpy as np
 from matplotlib import pyplot as plt
 import matplotlib.ticker as ticker # for minor ticks
+import timeit
 
 
 # Written By Frederik B B Jepsen
@@ -77,15 +78,35 @@ class cca_test_analyser():
         To calculate the timestamps of every interval we take the average of
         """
 
+        """
+        t1 = timeit.default_timer()
         time_stamps = np.zeros(len(self.handover_index)-1)
-
         for i in range(0,len(self.handover_index)-1):
             interval_start = self.handover_index[i]
             interval_stop = self.handover_index[i+1]
 
-            res = np.median(self.raw_data[interval_start:interval_stop+1,0])
+            #res = np.median(self.raw_data[interval_start:interval_stop+1,0])
+
+            res = (self.raw_data[interval_start,0]+self.raw_data[interval_stop,0])/2
 
             time_stamps[i] = res
+        t2 = timeit.default_timer() 
+        total_time_loop = t2-t1 # 0.03671926600009101
+        """
+
+        # This does the same as the  loop, just around 63 times faster.
+        #t1 = timeit.default_timer() 
+
+        time_stamps = np.zeros(len(self.handover_index)-1)
+
+
+        time_stamps = (self.raw_data[[self.handover_index[1:]],0]+self.raw_data[[self.handover_index[0:-1]],0])/2
+
+        #t2 = timeit.default_timer()
+        #total_time_np = t2-t1 # 0.0005775810000159254
+
+        pass
+
 
         return time_stamps
 
@@ -321,15 +342,26 @@ class oracle_trace:
         """
         To calculate the timestamps of every interval we take the average of
         """
+
+        """
         time_stamps = np.zeros(len(self.handover_index)-1)
 
         for i in range(0,len(self.handover_index)-1):
             interval_start = self.handover_index[i]
             interval_stop = self.handover_index[i+1]
 
-            res = np.median(self.raw_data[interval_start:interval_stop+1,0])
+            #res = np.median(self.raw_data[interval_start:interval_stop+1,0])
+            res = (self.raw_data[interval_start,0]+self.raw_data[interval_stop,0])/2
 
             time_stamps[i] = res
+        """
+
+        time_stamps = np.zeros(len(self.handover_index)-1)
+
+
+        time_stamps = (self.raw_data[[self.handover_index[1:]],0]+self.raw_data[[self.handover_index[0:-1]],0])/2
+
+
         return time_stamps
 
 
@@ -375,7 +407,7 @@ if __name__ == "__main__":
 
     handovers = np.load("Handover_times.npy")
 
-    oracle = oracle_trace("/home/frederik/P7-Starlink-TCP/Project/TheaterQ_Traces/20260319_mixed_losssampling_eval_dl50.trace","Oracacle Rate",handovers)
+    #oracle = oracle_trace("/home/frederik/P7-Starlink-TCP/Project/TheaterQ_Traces/20260319_mixed_losssampling_eval.trace","Oracacle Rate",handovers)
 
 
     
@@ -390,9 +422,9 @@ if __name__ == "__main__":
 
     plot_retrainsmissions([cubic_test,cubic_interval])
 
-    plot_min_goodput_interval([oracle,cubic_test,cubic_interval],samples=15)    
+    plot_min_goodput_interval([cubic_test,cubic_interval],samples=15)    
 
-    plot_ecdf_Goodput([oracle,cubic_test,cubic_interval])
+    plot_ecdf_Goodput([cubic_test,cubic_interval])
 
 
  
