@@ -3,6 +3,7 @@ from matplotlib import pyplot as plt
 import matplotlib.ticker as ticker # for minor ticks
 import timeit
 from scipy.stats import ecdf
+import tabulate
 
 
 # Written By Frederik B B Jepsen
@@ -226,7 +227,7 @@ class cca_test_analyser():
 class oracle_trace:
 
 
-    def __init__(self,filename,name ="Oracle",handover_intervals=0,sample_interval = 1):
+    def __init__(self,filename,name ="Oracle",handover_intervals=0,sample_interval = 1,with_p_loss=False):
         self.SAMPLE_INTERVAL = sample_interval # s
         self.TIMESCALE = 10**3 # ms
         self.HANDOVER_INTERVAL = self.SAMPLE_INTERVAL*self.TIMESCALE # Currently measurements in log are in ms
@@ -250,7 +251,8 @@ class oracle_trace:
 
         self.raw_data = self.raw_data[self.raw_data[:,0] >=0]
 
-
+        # Loss is in index 3
+        self.raw_p = self.raw_data[:,3]/(2**32-1)
 
         # Handover needs to accept an offset of a few hundres miliseconds, because the odds of having a log excactly evert 15th seconds is low.
         if type(handover_intervals) != int:
@@ -272,7 +274,7 @@ class oracle_trace:
 
         self.time_stamps = self._calc_timestamps()
 
-        self.Mbit_rates = self.calc_thoughput()
+        self.Mbit_rates = self.calc_oracle_thoughput(with_p_loss=with_p_loss)
 
         pass
 
@@ -303,7 +305,7 @@ class oracle_trace:
         return time_stamps
 
 
-    def calc_thoughput(self,over_interval: int = 0,OUTPUT_TIMESCALE = 10**6):
+    def calc_oracle_thoughput(self,over_interval: int = 0,OUTPUT_TIMESCALE = 10**6,with_p_loss = False):
         """
 
         Calculates the thoughbut in b/s
@@ -334,12 +336,21 @@ class oracle_trace:
         Mbit_rates = (byte_rates)/OUTPUT_TIMESCALE
         """
 
-        test_shape = np.reshape(self.raw_data[self.handover_index[0]:self.handover_index[-1],RATE],(len(self.raw_data[0:self.handover_index[-1]+1,RATE])//100,100))
-        byte_rates = np.mean(test_shape,axis = 1)/((self.raw_data[self.handover_index[1:],TIMESTAMP]-self.raw_data[self.handover_index[:-1],TIMESTAMP])/self.TIMESCALE)
+        if with_p_loss == False:
+
+            test_shape = np.reshape(self.raw_data[self.handover_index[0]:self.handover_index[-1],RATE],(len(self.raw_data[0:self.handover_index[-1]+1,RATE])//100,100))
+            byte_rates = np.mean(test_shape,axis = 1)/((self.raw_data[self.handover_index[1:],TIMESTAMP]-self.raw_data[self.handover_index[:-1],TIMESTAMP])/self.TIMESCALE)
+        else:
+            rate_p_loss = np.copy(self.raw_data[:,RATE]*(1-self.raw_p))
+
+            test_shape = np.reshape(rate_p_loss[self.handover_index[0]:self.handover_index[-1]],(len(rate_p_loss[0:self.handover_index[-1]+1])//100,100))
+            byte_rates = np.mean(test_shape,axis = 1)/((self.raw_data[self.handover_index[1:],TIMESTAMP]-self.raw_data[self.handover_index[:-1],TIMESTAMP])/self.TIMESCALE)
+
         
         Mbit_rates = (byte_rates)/OUTPUT_TIMESCALE
 
 
+        # Multiply with error rate.
         Mbit_rates
 
         pass
@@ -348,11 +359,26 @@ class oracle_trace:
 
 
 
-def plot_ecdf_Goodput(data : list):
+def plot_ecdf_Goodput(data : list,normalize = False,oracle =None):
     """
     Make A boxplot with custom percentiles, ()
     """
     fig, ax = plt.subplots(2)
+
+    # Find the minimum slice.
+    if normalize == True:
+        min_length = len(oracle.Mbit_rates)
+        for k in data:
+            if len(k.Mbit_rates) < min_length:
+                min_length = len(k.Mbit_rates)
+
+        oracle.Mbit_rates = np.copy(oracle.Mbit_rates[0:min_length])
+        #oracle.time_stamps = oracle.time_stamps[0:min_length]
+
+        for i in range(len(data)):
+
+            data[i].Mbit_rates = np.copy(data[i].Mbit_rates[0:min_length]/oracle.Mbit_rates)
+            #data[i].time_stamps = data[i].time_stamps[0:min_length]
 
     for x in data:
         ax[0].ecdf(x.Mbit_rates,label= x.name+f" ({x.SAMPLE_INTERVAL}s samples)",orientation="horizontal")
@@ -360,7 +386,13 @@ def plot_ecdf_Goodput(data : list):
 
     ax[0].set_title("CDF of bitrates over test.")
     #ax[0].set_xlabel("Cummulative amount (%)")
-    ax[0].set_ylabel("Bytes Acked over time (Mbit/s)")
+
+    if normalize == False:
+        ax[0].set_ylabel("Bytes Acked over time (Mbit/s)")
+    else:
+        ax[0].set_ylabel("Bytes Acked over time (Normalized to oracle)")
+        ax[0].yaxis.set_major_formatter(ticker.PercentFormatter(1.0,0))
+        ax[1].yaxis.set_major_formatter(ticker.PercentFormatter(1.0,1))
 
     ax[1].set_xlabel("Cummulative amount (%)")
     #ax[1].set_ylabel("Bytes Acked over time (Mbit/s)")
@@ -384,17 +416,53 @@ def plot_ecdf_Goodput(data : list):
     ax[0].grid(which="both")
     ax[1].grid(which="both")
     fig.legend()
+    fig.set_size_inches(7.5, 5)
+
+    if normalize == False:
+        plt.savefig(f"saved_plots/cdf_goodput-{data[0].name}-{data[1].name}.pdf")
+    else:
+        plt.savefig(f"saved_plots/cdf_goodput_normalized-{data[0].name}-{data[1].name}.pdf")
+    #plt.show()
 
 
-    plt.savefig(f"cdf-{data[0].name}-{data[1].name}.pdf")
-    plt.show()
+    table_data = [["99%","95%","90%","10%","5%","1%"]]
+    header = ["Percentages"]
 
-    pass
+    for i in range(len(data)):
+        x,y = ax[0].lines[i].get_data()
+
+        # The minimums (top 99%, top 95% and top 90% bandwitdth)
+        bottom_1 = f">{np.max(y[x <= 0.01]):.2f}Mb/s"
+        bottom_5 = f">{np.max(y[x <= 0.05]):.2f}Mb/s"
+        bottom_10 =f">{np.max(y[x <= 0.1]):.2f}Mb/s"
+
+        # The maximums ( top 1% top 5% and top 10 % bandwitdth)
+        top_1 = f">{np.min(y[x >= 0.99]):.2f}Mb/s"
+        top_5 = f">{np.min(y[x >= 0.95]):.2f}Mb/s"
+        top_10 = f">{np.min(y[x >= 0.90]):.2f}Mb/s"
+
+        table_data.append([bottom_1,bottom_5,bottom_10,top_10,top_5,top_1])
+
+        header.append(data[i].name)
+
+    table_data = np.array(table_data)
+    table_data = table_data.T
+
+    latex_table = tabulate.tabulate(table_data,headers=header,tablefmt="latex")
+
+    if normalize == False:
+        with open("saved_plots/cdf_goodput_table.txt","w") as f:
+            f.write(latex_table)
+    else:
+        with open("saved_plots/cdf_goodput_norm_table.txt","w") as f:
+                    f.write(latex_table)
 
 def plot_min_goodput_interval(data,samples = 15):
     pass
 
     fig,ax = plt.subplots(2)
+
+    
 
     for x in data:
         min_goodput = np.zeros(len(x.Mbit_rates)//samples)
@@ -403,7 +471,7 @@ def plot_min_goodput_interval(data,samples = 15):
 
         for i in range(0,x.Mbit_rates.shape[0]//samples):
 
-            t = np.where(np.min(x.Mbit_rates[i*samples:(i+1)*samples]) == x.Mbit_rates[i*samples:(i+1)*samples])[0]
+            t = np.where(np.min(x.Mbit_rates[i*samples:(i+1)*samples]) == x.Mbit_rates[i*samples:(i+1)*samples])[0][0]
             min_goodput[i] = x.Mbit_rates[i*samples+t]
             min_goodput_timestamp[i] = x.time_stamps[i*samples+t]
 
@@ -415,7 +483,7 @@ def plot_min_goodput_interval(data,samples = 15):
         ax[0].plot(min_goodput_timestamp/1000,min_goodput,label=x.name)
 
         # For the whole array
-        ax[1].plot(min_goodput_timestamp/1000,mean_goodput,label=x.name)
+        ax[1].plot(min_goodput_timestamp/1000,mean_goodput)
     ax[0].grid()
     ax[1].grid()
 
@@ -431,8 +499,9 @@ def plot_min_goodput_interval(data,samples = 15):
 
     fig.legend()
 
-
-    plt.show()
+    fig.set_size_inches(7.5, 6)
+    plt.savefig(f"saved_plots/goodput-{data[0].name}-{data[1].name}.pdf")
+    #plt.show()
 
 
 
@@ -444,36 +513,43 @@ def plot_retrainsmissions(data):
     for test in data:
         pass
         #ax.plot(x.time_stamps/1000,x.packet_loss,label=x.name)
-        ax.ecdf(test.packet_loss,label=test.name,orientation="horizontal")
+        ax.ecdf(test.packet_loss,label=test.name,orientation="horizontal",complementary=True)
 
         # line 1 = y_data
 
 
 
+    table_data = [["99%","95%","90%","80%","10%","5%","1%"]]
+    header = ["Percentages"]
 
     for i in range(len(data)):
         x,y = ax.lines[i].get_data()
 
-        bottom_1 = np.max(y[x <= 0.01])*100
-        bottom_5 = np.max(y[x <= 0.05])*100
-        bottom_10 = np.max(y[x <= 0.10])*100
+        # The minimums (top 99%, top 95% and top 90% bandwitdth)
+        bottom_1 = f"<{np.min(y[x <= 0.01])*100:.2f}%"
+        bottom_5 = f"<{np.min(y[x <= 0.05])*100:.2f}%"
+        bottom_10 =f"<{np.min(y[x <= 0.1])*100:.2f}%"
+        bottom_20 =f"<{np.min(y[x <= 0.2])*100:.2f}%"
 
-        bottom = [bottom_1,bottom_5,bottom_10]
+        # The maximums ( top 1% top 5% and top 10 % bandwitdth)
+        top_1 = f"<{np.max(y[x >= 0.99])*100:.2f}%"
+        top_5 = f"<{np.max(y[x >= 0.95])*100:.2f}%"
+        top_10 = f"<{np.max(y[x >= 0.90])*100:.2f}%"
 
-        top_1 = np.min(y[x >= 0.99])*100
-        top_5 = np.min(y[x >= 0.95])*100
-        top_10 = np.min(y[x >= 0.90])*100
+        table_data.append([bottom_1,bottom_5,bottom_10,bottom_20,top_10,top_5,top_1])
 
-        top = [top_1,top_5,top_10]
+        header.append(data[i].name)
 
-        print(f"Name = {data[i].name}")
-        print(f"bottom 1, 5 , 10 %")
-        print(f"{bottom}")
-        print(f'Median')
-        print(f'{np.max(y[x <= 0.50])*100}')
-        print(f"top 1, 5 , 10 %")
-        print(f"{top}")
-        
+    table_data = np.array(table_data)
+    table_data = table_data.T
+
+    latex_table = tabulate.tabulate(table_data,headers=header,tablefmt="latex")
+
+    with open("saved_plots/retrans_table.txt","w") as f:
+        f.write(latex_table)
+
+
+ 
 
 
     ax.xaxis.set_major_formatter(ticker.PercentFormatter(1.0,1))
@@ -484,12 +560,79 @@ def plot_retrainsmissions(data):
     plt.legend()
 
 
-            
+    plt.grid()
 
 
-    plt.show()
+    fig.set_size_inches(7.5, 5)
+    plt.savefig(f"saved_plots/cdf_retrans-{data[0].name}-{data[1].name}.pdf")
 
 
+    #plt.show()
+
+def plot_normalized_goodput(data,oracle : oracle_trace,samples = 15):
+    """
+    Frederik: I really do not see a point in doing this.
+    
+    """
+    pass
+
+    fig,ax = plt.subplots(2)
+
+    # Find the minimum slice.
+    min_length = len(oracle.Mbit_rates)
+    for k in data:
+        if len(k.Mbit_rates) < min_length:
+            min_length = len(k.Mbit_rates)
+
+    oracle.Mbit_rates = np.copy(oracle.Mbit_rates[0:min_length])
+    oracle.time_stamps =np.copy(oracle.time_stamps[0:min_length])
+               
+    for i in range(len(data)):
+
+        data[i].Mbit_rates = np.copy(data[i].Mbit_rates[0:min_length]/oracle.Mbit_rates)
+        data[i].time_stamps = np.copy(data[i].time_stamps[0:min_length])
+
+
+    for x in data:
+        min_goodput = np.zeros(len(x.Mbit_rates)//samples)
+        mean_goodput = np.zeros(len(x.Mbit_rates)//samples)
+        min_goodput_timestamp = np.zeros(len(x.Mbit_rates)//samples)
+
+        for i in range(0,x.Mbit_rates.shape[0]//samples):
+
+            t = np.where(np.min(x.Mbit_rates[i*samples:(i+1)*samples]) == x.Mbit_rates[i*samples:(i+1)*samples])[0][0]
+            min_goodput[i] = x.Mbit_rates[i*samples+t]
+            min_goodput_timestamp[i] = x.time_stamps[i*samples+t]
+
+            mean_goodput[i] = np.mean(x.Mbit_rates[i*samples:(i+1)*samples])
+
+
+        pass
+
+        ax[0].plot(min_goodput_timestamp/1000,min_goodput,label=x.name)
+
+        # For the whole array
+        ax[1].plot(min_goodput_timestamp/1000,mean_goodput)
+    ax[0].grid()
+    ax[1].grid()
+
+    ax[0].set_title(f"Minimum bandwith in {samples}s intervals")
+    ax[1].set_title(f"Bandwith over time.")
+
+
+    #ax[0].set_xlabel("Time (seconds)")
+    ax[1].set_xlabel("Time (seconds)")
+
+    ax[0].set_ylabel("Bandwitdh Normalized to oracle")
+    #ax[1].set_ylabel("Bandwitdh (Mb/s)")
+    ax[0].yaxis.set_major_formatter(ticker.PercentFormatter(1.0,1))
+    ax[1].yaxis.set_major_formatter(ticker.PercentFormatter(1.0,1))
+
+    fig.legend()
+
+    fig.set_size_inches(7.5, 6)
+    plt.savefig(f"saved_plots/goodput_normalized-{data[0].name}-{data[1].name}.pdf")
+    #plt.show()
 
 if __name__ == "__main__":
 
@@ -503,25 +646,23 @@ if __name__ == "__main__":
 
     #bbr_test = cca_test_analyser("test_logs/bbr.csv","Std BBRv1",handovers)
 
-    #oracle = oracle_trace("/home/frederik/P7-Starlink-TCP/Project/TheaterQ_Traces/20260319_mixed_losssampling_eval.trace","Oracacle Rate",handovers)
-
-
-    
+    oracle = oracle_trace("/home/frederik/P7-Starlink-TCP/Project/TheaterQ_Traces/20260319_mixed_losssampling_eval.trace","Oracle Rate",handovers,with_p_loss=False)
     cubic_test = cca_test_analyser("test_logs/cubic.csv","Standard Cubic",handovers)
+    cubic_interval_old = cca_test_analyser("test_logs/cubic_interval_1000s_prope.csv", "Cubic Predictive loss ignore",handovers)
+    cubic_interval_0 = cca_test_analyser("test_logs/cubic_interval0.csv", "Cubic Predictive",handovers)
+
+    #cubic_z_score =cca_test_analyser("test_logs/cubic_z_score_e.csv","Cubic Reactive Loss ignore")
+    #cubic_z_score_0 =cca_test_analyser("test_logs/cubic_z_score_e0.csv","Cubic Reactive")
+    oracle_with_packet_loss = oracle_trace("/home/frederik/P7-Starlink-TCP/Project/TheaterQ_Traces/20260319_mixed_losssampling_eval.trace","Oracle Rate (pl)",handovers,with_p_loss=True)
+
+    plot_retrainsmissions([cubic_interval_old,cubic_interval_0,cubic_test])
+
+    plot_min_goodput_interval([cubic_interval_old,cubic_interval_0,cubic_test,oracle_with_packet_loss],samples=15)    
+
+    plot_ecdf_Goodput([cubic_interval_old,cubic_interval_0,cubic_test,oracle_with_packet_loss])
+    plot_ecdf_Goodput([cubic_interval_old,cubic_interval_0,cubic_test],normalize=True,oracle=oracle_with_packet_loss)
 
 
- 
+    plot_normalized_goodput([cubic_interval_old,cubic_interval_0,cubic_test],oracle_with_packet_loss,samples=15)
 
-
-
-    cubic_interval = cca_test_analyser("test_logs/cubic_interval.csv", "Cubic_Interval loss ignore",handovers)
-    cubic_interval_0 = cca_test_analyser("test_logs/cubic_interval0.csv", "Cubic_Interval",handovers)
-
-    plot_retrainsmissions([cubic_test,cubic_interval,cubic_interval_0])
-
-    plot_min_goodput_interval([cubic_test,cubic_interval,cubic_interval_0],samples=15)    
-
-    plot_ecdf_Goodput([cubic_test,cubic_interval,cubic_interval_0])
-
-
- 
+    print("DONE")
