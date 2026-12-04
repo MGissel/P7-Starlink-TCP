@@ -100,7 +100,10 @@ struct bbr {
 		round_start:1,	     /* start of packet-timed tx->ack round? */
 		idle_restart:1,	     /* restarting after idle? */
 		probe_rtt_round_done:1,  /* a BBR_PROBE_RTT round at 4 pkts? */
-		unused:13,
+		adapt_initialized:1, /* adaptive goodput baseline initialized */
+		adapt_cooldown:4,   /* rounds to suppress repeated drop triggers */
+		adapt_recovery:4,   /* consecutive recovery rounds */
+		unused:4,
 		lt_is_sampling:1,    /* taking long-term ("LT") samples now? */
 		lt_rtt_cnt:7,	     /* round trips in long-term interval */
 		lt_use_bw:1;	     /* use lt_bw as our bw estimate? */
@@ -108,6 +111,7 @@ struct bbr {
 	u32	lt_last_delivered;   /* LT intvl start: tp->delivered */
 	u32	lt_last_stamp;	     /* LT intvl start: tp->delivered_mstamp */
 	u32	lt_last_lost;	     /* LT intvl start: tp->lost */
+	u32	adapt_goodput_ewma; /* short-term delivery-rate baseline */
 	u32	pacing_gain:10,	/* current gain for setting pacing rate */
 		cwnd_gain:10,	/* current gain for setting cwnd */
 		full_bw_reached:1,   /* reached full bw in Startup? */
@@ -208,10 +212,15 @@ static const u32 bbr_ack_epoch_acked_reset_thresh = 1U << 20;
 static const u32 bbr_extra_acked_max_us = 100 * 1000;
 
 /* Adaptive in-flight budget parameters. */
-#define BBR_ADAPT_BETA        (BBR_UNIT * 3 / 5) /* approximately 0.6 */
-#define BBR_ADAPT_GOODPUT_EPS (BBR_UNIT / 50)    /* 2% comparison margin */
-#define BBR_ADAPT_BDP_EXCESS  (BBR_UNIT / 8)     /* 12.5% above unit-gain BDP */
-#define BBR_ADAPT_STEP_DIV    16                /* gradual 1/16 adjustment */
+#define BBR_ADAPT_BDP_EXCESS       (BBR_UNIT / 8)  /* 12.5% above unit-gain BDP */
+#define BBR_ADAPT_DROP_THRESH      (BBR_UNIT * 7 / 10) /* 30% below baseline */
+#define BBR_ADAPT_RECOVERY_THRESH  (BBR_UNIT * 9 / 10) /* within 10% of baseline */
+#define BBR_ADAPT_FAST_CUT         (BBR_UNIT * 3 / 5)  /* retain 60% of budget */
+#define BBR_ADAPT_BASE_STEP_DIV    16
+#define BBR_ADAPT_MAX_STEP_DIV     2   /* recovery step capped at budget / 2 */
+#define BBR_ADAPT_EWMA_SHIFT       2   /* alpha = 1/4 */
+#define BBR_ADAPT_COOLDOWN_ROUNDS  2
+#define BBR_ADAPT_RECOVERY_ROUNDS  4
 
 static void bbr_check_probe_rtt_done(struct sock *sk);
 
@@ -1030,16 +1039,13 @@ static void bbr_update_gains(struct sock *sk)
 }
 
 /*
- * Adapt the additional in-flight allowance after STARTUP has filled the pipe.
+ * Adapt the additional in-flight allowance using delivery-rate changes.
+ * A sharp drop relative to a short-term EWMA triggers a fast multiplicative
+ * decrease. After the drop, the EWMA is held so that the temporary low rate
+ * does not immediately become the new reference. Recovery uses an additive
+ * increase whose step grows over consecutive improving rounds.
  *
- * This is a transport-layer heuristic, not a handover detector and not a
- * measurement of physical queue occupancy. It compares a delivery-rate sample
- * with the existing bandwidth model and checks whether packets in flight are
- * materially above the unit-gain BDP.
- *
- * full_bw storage is reused here because the STARTUP full_bw estimate is no
- * longer needed once full_bw_reached is true. This avoids increasing struct
- * bbr and preserves the existing ICSK_CA_PRIV_SIZE constraint.
+ * This is a goodput-change heuristic, not a definitive handover detector.
  */
 static void bbr_update_adaptive_budget(struct sock *sk,
                                        const struct rate_sample *rs)
@@ -1047,12 +1053,12 @@ static void bbr_update_adaptive_budget(struct sock *sk,
 	struct tcp_sock *tp = tcp_sk(sk);
 	struct bbr *bbr = inet_csk_ca(sk);
 	u32 sample_bw, model_bw, bdp, inflight;
-	u32 max_budget, step, goodput_margin;
-	bool over_bdp, goodput_improved, goodput_declined;
+	u32 max_budget, base_step, increase_step;
+	bool over_bdp, sharp_drop, recovering;
 
-	/* Adapt only after STARTUP has completed and once per packet-timed round. */
-	if (!bbr_full_bw_reached(sk) || rs->delivered <= 0 ||
-	    rs->interval_us <= 0 ||
+	/* Only adapt after STARTUP, on valid, non-app-limited round samples. */
+	if (!bbr_full_bw_reached(sk) || bbr->mode == BBR_PROBE_RTT ||
+	    rs->is_app_limited || rs->delivered <= 0 || rs->interval_us <= 0 ||
 	    before(rs->prior_delivered, bbr->next_rtt_delivered))
 		return;
 
@@ -1060,42 +1066,82 @@ static void bbr_update_adaptive_budget(struct sock *sk,
 	if (!model_bw)
 		return;
 
-	/* Same packet/uS << BW_SCALE units as BBR's bandwidth model. */
 	sample_bw = div64_long((u64)rs->delivered * BW_UNIT,
 	                       rs->interval_us);
+	if (!sample_bw)
+		return;
+
 	bdp = bbr_bdp(sk, model_bw, BBR_UNIT);
 	inflight = tcp_packets_in_flight(tp);
-
 	over_bdp = inflight > bdp +
-		  ((u64)bdp * BBR_ADAPT_BDP_EXCESS >> BBR_SCALE);
-	goodput_margin = max_t(u32, 1,
-			       (u64)model_bw * BBR_ADAPT_GOODPUT_EPS >> BBR_SCALE);
-	goodput_improved = sample_bw > model_bw + goodput_margin;
-	goodput_declined = (u64)sample_bw + goodput_margin < model_bw;
-
-	/* Initialize the additional allowance to about 12.5% of the BDP. */
-	if (!bbr->inflight_budget) {
-		max_budget = max_t(u32, bdp / 2, bbr_cwnd_min_target);
-		bbr->inflight_budget = min_t(u32,
-					     max_t(u32, bdp / 8,
-						   bbr_cwnd_min_target),
-					     max_budget);
-	}
+		   ((u64)bdp * BBR_ADAPT_BDP_EXCESS >> BBR_SCALE);
 
 	max_budget = max_t(u32, bdp / 2, bbr_cwnd_min_target);
-	step = max_t(u32, bbr->inflight_budget / BBR_ADAPT_STEP_DIV, 1);
-
-	/* A stronger cut is reserved for a combined loss/excess-flight signal. */
-	if (rs->losses && over_bdp && !goodput_improved) {
-		bbr->inflight_budget = max_t(u32,
-			(u64)bbr->inflight_budget * BBR_ADAPT_BETA >> BBR_SCALE,
-			bbr_cwnd_min_target);
-	} else if (goodput_improved) {
+	if (!bbr->inflight_budget) {
 		bbr->inflight_budget = min_t(u32,
-			bbr->inflight_budget + step, max_budget);
-	} else if (goodput_declined && over_bdp && !rs->losses) {
+			max_t(u32, bdp / 8, bbr_cwnd_min_target), max_budget);
+	}
+
+	/* First valid sample establishes the pre-event goodput reference. */
+	if (!bbr->adapt_initialized) {
+		bbr->adapt_goodput_ewma = sample_bw;
+		bbr->adapt_initialized = 1;
+		return;
+	}
+
+	/* Compare against the previous baseline, before incorporating this sample. */
+	sharp_drop = (u64)sample_bw * BBR_UNIT <
+		     (u64)bbr->adapt_goodput_ewma * BBR_ADAPT_DROP_THRESH;
+
+	if (bbr->adapt_cooldown) {
+		bbr->adapt_cooldown--;
+		return;
+	}
+
+	/* Fast reaction: reduce only when flight is also above the BDP target.
+	 * A cooldown prevents repeated multiplicative cuts for one disruption.
+	 */
+	if (sharp_drop && over_bdp && !bbr->adapt_cooldown) {
 		bbr->inflight_budget = max_t(u32,
-			bbr->inflight_budget - step, bbr_cwnd_min_target);
+			(u64)bbr->inflight_budget * BBR_ADAPT_FAST_CUT >> BBR_SCALE,
+			bbr_cwnd_min_target);
+		bbr->adapt_cooldown = BBR_ADAPT_COOLDOWN_ROUNDS;
+		bbr->adapt_recovery = 0;
+		/* Freeze the baseline while the path is in the low-goodput period. */
+		return;
+	}
+
+	/* Recovery means goodput has returned close to the saved baseline.
+	 * Grow the allowance quickly, with a capped accelerating additive step.
+	 */
+	recovering = (u64)sample_bw * BBR_UNIT >=
+		     (u64)bbr->adapt_goodput_ewma * BBR_ADAPT_RECOVERY_THRESH;
+	if (recovering) {
+		base_step = max_t(u32, bbr->inflight_budget /
+				  BBR_ADAPT_BASE_STEP_DIV, 1);
+		increase_step = base_step << min_t(u8, bbr->adapt_recovery, 3);
+		increase_step = min_t(u32, increase_step,
+				     max_t(u32, bbr->inflight_budget /
+					   BBR_ADAPT_MAX_STEP_DIV, 1));
+		bbr->inflight_budget = min_t(u32,
+			bbr->inflight_budget + increase_step, max_budget);
+		if (bbr->adapt_recovery < BBR_ADAPT_RECOVERY_ROUNDS)
+			bbr->adapt_recovery++;
+	}
+
+	/* Update the baseline only after recovery has reached the old operating
+	 * region. EWMA alpha=1/4 tracks gradual changes without following a dip fast.
+	 */
+	if ((u64)sample_bw * BBR_UNIT >=
+	    (u64)bbr->adapt_goodput_ewma * BBR_ADAPT_DROP_THRESH) {
+		if (sample_bw >= bbr->adapt_goodput_ewma)
+			bbr->adapt_goodput_ewma +=
+				(sample_bw - bbr->adapt_goodput_ewma) >>
+				BBR_ADAPT_EWMA_SHIFT;
+		else
+			bbr->adapt_goodput_ewma -=
+				(bbr->adapt_goodput_ewma - sample_bw) >>
+				BBR_ADAPT_EWMA_SHIFT;
 	}
 }
 
@@ -1150,6 +1196,11 @@ __bpf_kfunc static void bbr_init(struct sock *sk)
 	bbr->full_bw_reached = 0;
 	bbr->full_bw = 0;
 	bbr->full_bw_cnt = 0;
+	bbr->inflight_budget = 0;
+	bbr->adapt_goodput_ewma = 0;
+	bbr->adapt_initialized = 0;
+	bbr->adapt_cooldown = 0;
+	bbr->adapt_recovery = 0;
 	bbr->cycle_mstamp = 0;
 	bbr->cycle_idx = 0;
 	bbr_reset_lt_bw_sampling(sk);
@@ -1178,8 +1229,11 @@ __bpf_kfunc static u32 bbr_undo_cwnd(struct sock *sk)
 {
 	struct bbr *bbr = inet_csk_ca(sk);
 
-	bbr->full_bw = 0;   /* spurious slow-down; reset full pipe detection */
-	bbr->full_bw_cnt = 0;
+	/* full_bw storage is reused for inflight_budget after STARTUP. */
+	if (!bbr_full_bw_reached(sk)) {
+		bbr->full_bw = 0;
+		bbr->full_bw_cnt = 0;
+	}
 	bbr_reset_lt_bw_sampling(sk);
 	return tcp_snd_cwnd(tcp_sk(sk));
 }
@@ -1221,7 +1275,11 @@ __bpf_kfunc static void bbr_set_state(struct sock *sk, u8 new_state)
 		struct rate_sample rs = { .losses = 1 };
 
 		bbr->prev_ca_state = TCP_CA_Loss;
-		bbr->full_bw = 0;
+		/* Before STARTUP completes, full_bw is still the STARTUP estimate.
+		 * Afterwards this storage holds inflight_budget and must be preserved.
+		 */
+		if (!bbr_full_bw_reached(sk))
+			bbr->full_bw = 0;
 		bbr->round_start = 1;	/* treat RTO like end of a round */
 		bbr_lt_bw_sampling(sk, &rs);
 	}
