@@ -85,15 +85,22 @@ enum bbr_mode {
 	BBR_PROBE_RTT,	/* cut inflight to min to probe min_rtt */
 };
 
-/* BBR congestion control block */
+/* BBR congestion control block.
+ *
+ * NOTE: this struct must fit in ICSK_CA_PRIV_SIZE (13 * sizeof(long) =
+ * 104 bytes on 64-bit). The two u64 fields are placed first so that no
+ * alignment padding is needed (total is exactly 104 bytes). Do not reorder
+ * fields or add new state without re-checking sizeof(struct bbr).
+ */
 struct bbr {
+	u64	cycle_mstamp;	     /* time of this cycle phase start */
+	u64	ack_epoch_mstamp;    /* start of ACK sampling epoch */
 	u32	min_rtt_us;	        /* min RTT in min_rtt_win_sec window */
 	u32	min_rtt_stamp;	        /* timestamp of min_rtt_us */
 	u32	probe_rtt_done_stamp;   /* end time for BBR_PROBE_RTT mode */
 	struct minmax bw;	/* Max recent delivery rate in pkts/uS << 24 */
 	u32	rtt_cnt;	    /* count of packet-timed rounds elapsed */
 	u32     next_rtt_delivered; /* scb->tx.delivered at end of round */
-	u64	cycle_mstamp;	     /* time of this cycle phase start */
 	u32     mode:3,		     /* current bbr_mode in state machine */
 		prev_ca_state:3,     /* CA state on previous ACK */
 		packet_conservation:1,  /* use packet conservation? */
@@ -129,7 +136,6 @@ struct bbr {
 	};
 
 	/* For tracking ACK aggregation: */
-	u64	ack_epoch_mstamp;	/* start of ACK sampling epoch */
 	u16	extra_acked[2];		/* max excess data ACKed in epoch */
 	u32	ack_epoch_acked:20,	/* packets (S)ACKed in sampling epoch */
 		extra_acked_win_rtts:5,	/* age of extra_acked, in round trips */
