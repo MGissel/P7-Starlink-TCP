@@ -4,6 +4,7 @@ import matplotlib.ticker as ticker # for minor ticks
 import timeit
 from scipy.stats import ecdf
 import tabulate
+import copy
 
 
 # Written By Frederik B B Jepsen
@@ -341,7 +342,7 @@ class oracle_trace:
             test_shape = np.reshape(self.raw_data[self.handover_index[0]:self.handover_index[-1],RATE],(len(self.raw_data[0:self.handover_index[-1]+1,RATE])//100,100))
             byte_rates = np.mean(test_shape,axis = 1)/((self.raw_data[self.handover_index[1:],TIMESTAMP]-self.raw_data[self.handover_index[:-1],TIMESTAMP])/self.TIMESCALE)
         else:
-            rate_p_loss = np.copy(self.raw_data[:,RATE]*(1-self.raw_p))
+            rate_p_loss = copy.deepcopy((self.raw_data[:,RATE]*(1-self.raw_p)))
 
             test_shape = np.reshape(rate_p_loss[self.handover_index[0]:self.handover_index[-1]],(len(rate_p_loss[0:self.handover_index[-1]+1])//100,100))
             byte_rates = np.mean(test_shape,axis = 1)/((self.raw_data[self.handover_index[1:],TIMESTAMP]-self.raw_data[self.handover_index[:-1],TIMESTAMP])/self.TIMESCALE)
@@ -359,11 +360,13 @@ class oracle_trace:
 
 
 
-def plot_ecdf_Goodput(data : list,normalize = False,oracle =None):
+def plot_ecdf_Goodput(data : list,filename,normalize = False,oracle =None,save_plot = True, save_table = True):
     """
     Make A boxplot with custom percentiles, ()
     """
     fig, ax = plt.subplots(2)
+
+    copied_data = copy.deepcopy(data)
 
     # Find the minimum slice.
     if normalize == True:
@@ -372,15 +375,15 @@ def plot_ecdf_Goodput(data : list,normalize = False,oracle =None):
             if len(k.Mbit_rates) < min_length:
                 min_length = len(k.Mbit_rates)
 
-        oracle.Mbit_rates = np.copy(oracle.Mbit_rates[0:min_length])
+        oracle.Mbit_rates = copy.deepcopy(oracle.Mbit_rates[0:min_length])
         #oracle.time_stamps = oracle.time_stamps[0:min_length]
 
         for i in range(len(data)):
-
-            data[i].Mbit_rates = np.copy(data[i].Mbit_rates[0:min_length]/oracle.Mbit_rates)
+   
+            copied_data[i].Mbit_rates = copy.deepcopy(copied_data[i].Mbit_rates[0:min_length]/oracle.Mbit_rates)
             #data[i].time_stamps = data[i].time_stamps[0:min_length]
 
-    for x in data:
+    for x in copied_data:
         ax[0].ecdf(x.Mbit_rates,label= x.name,orientation="horizontal")
         ax[1].ecdf(x.Mbit_rates,orientation="horizontal")
 
@@ -418,50 +421,52 @@ def plot_ecdf_Goodput(data : list,normalize = False,oracle =None):
     fig.legend()
     fig.set_size_inches(7.5, 5)
 
-    if normalize == False:
-        plt.savefig(f"saved_plots/cdf_goodput-{data[0].name}-{data[1].name}.pdf")
-    else:
-        plt.savefig(f"saved_plots/cdf_goodput_normalized-{data[0].name}-{data[1].name}.pdf")
-    #plt.show()
+    if save_plot == True:
+        if normalize == False:
+            plt.savefig(f"saved_plots/cdf_goodput-{filename}.pdf")
+        else:
+            plt.savefig(f"saved_plots/cdf_goodput_normalized-{filename}.pdf")
+        #plt.show()
 
 
-    table_data = []
-    # Remember to change hreader
-    header = ["CCA","Top 99%","Median","Top 1%"]
+    if save_table == True:
+        table_data = []
+        # Remember to change hreader
+        header = ["CCA","Top 99%","Median","Top 1%"]
 
 
-    if normalize ==False:
-        metric = "Mb/s"
-        multiplier = 1
-    else:
-        metric = "%"
-        multiplier = 100
+        if normalize ==False:
+            metric = "Mb/s"
+            multiplier = 1
+        else:
+            metric = "%"
+            multiplier = 100
 
-    for i in range(len(data)):
-        x,y = ax[0].lines[i].get_data()
+        for i in range(len(copied_data)):
+            x,y = ax[0].lines[i].get_data()
 
-       
-        min_99 = f">{np.max(y[x <= 0.01]*multiplier):.2f}{metric}"
-        #min_90 = f">{np.max(y[x <= 0.1]*multiplier):.2f}{metric}"
-        min_50 =f">{np.max(y[x <= 0.5]*multiplier):.2f}{metric}"
-        #min_10 =f">{np.max(y[x <= 0.9]*multiplier):.2f}Mb/s"
-        min_1 =f">{np.max(y[x <= 0.99]*multiplier):.2f}{metric}"
-        table_data.append([data[i].name,min_99,min_50,min_1])
 
-        header.append(data[i].name)
+            min_99 = f">{np.max(y[x <= 0.01]*multiplier):.2f}{metric}"
+            #min_90 = f">{np.max(y[x <= 0.1]*multiplier):.2f}{metric}"
+            min_50 =f">{np.max(y[x <= 0.5]*multiplier):.2f}{metric}"
+            #min_10 =f">{np.max(y[x <= 0.9]*multiplier):.2f}Mb/s"
+            min_1 =f">{np.max(y[x <= 0.99]*multiplier):.2f}{metric}"
+            table_data.append([copied_data[i].name,min_99,min_50,min_1])
 
-    table_data = np.array(table_data)
+            header.append(copied_data[i].name)
 
-    latex_table = tabulate.tabulate(table_data,headers=header,tablefmt="latex")
+        table_data = np.array(table_data)
 
-    if normalize == False:
-        with open("saved_plots/cdf_goodput_table.txt","w") as f:
-            f.write(latex_table)
-    else:
-        with open("saved_plots/cdf_goodput_norm_table.txt","w") as f:
-                    f.write(latex_table)
+        latex_table = tabulate.tabulate(table_data,headers=header,tablefmt="latex")
 
-def plot_min_goodput_interval(data,samples = 15):
+        if normalize == False:
+            with open(f"saved_plots/cdf_goodput_table_{filename}.txt","w") as f:
+                f.write(latex_table)
+        else:
+            with open(f"saved_plots/cdf_goodput_norm_table_{filename}.txt","w") as f:
+                        f.write(latex_table)
+
+def plot_min_goodput_interval(data,filename,samples = 15):
     pass
 
     fig,ax = plt.subplots(2)
@@ -504,12 +509,12 @@ def plot_min_goodput_interval(data,samples = 15):
     fig.legend()
 
     fig.set_size_inches(7.5, 6)
-    plt.savefig(f"saved_plots/goodput-{data[0].name}-{data[1].name}.pdf")
+    plt.savefig(f"saved_plots/goodput-{filename}.pdf")
     #plt.show()
 
 
 
-def plot_retrainsmissions(data):
+def plot_retrainsmissions(data,filename,savefig = True,save_table = True):
     pass
 
     fig,ax = plt.subplots()
@@ -551,8 +556,9 @@ def plot_retrainsmissions(data):
 
     latex_table = tabulate.tabulate(table_data,headers=header,tablefmt="latex",numalign="center",)
 
-    with open("saved_plots/retrans_table.txt","w") as f:
-        f.write(latex_table)
+    if save_table == True:
+        with open(f"saved_plots/retrans_table_{filename}.txt","w") as f:
+            f.write(latex_table)
 
 
  
@@ -571,12 +577,13 @@ def plot_retrainsmissions(data):
 
 
     fig.set_size_inches(7.5, 5)
-    plt.savefig(f"saved_plots/cdf_retrans-{data[0].name}-{data[1].name}.pdf")
+    if savefig == True:
+        plt.savefig(f"saved_plots/cdf_retrans-{filename}.pdf")
 
 
     #plt.show()
 
-def plot_normalized_goodput(data,oracle : oracle_trace,samples = 15):
+def plot_normalized_goodput(data,figname,oracle : oracle_trace,samples = 15):
     """
     Frederik: I really do not see a point in doing this.
     
@@ -585,22 +592,28 @@ def plot_normalized_goodput(data,oracle : oracle_trace,samples = 15):
 
     fig,ax = plt.subplots(2)
 
+    # If we do not do this, we will mess with the input data. As the data array is pointers to the original array.
+    copied_data = copy.deepcopy(data)
+
+
     # Find the minimum slice.
     min_length = len(oracle.Mbit_rates)
-    for k in data:
+    for k in copied_data:
         if len(k.Mbit_rates) < min_length:
             min_length = len(k.Mbit_rates)
 
-    oracle.Mbit_rates = np.copy(oracle.Mbit_rates[0:min_length])
-    oracle.time_stamps =np.copy(oracle.time_stamps[0:min_length])
+    oracle.Mbit_rates = copy.deepcopy(oracle.Mbit_rates[0:min_length])
+    oracle.time_stamps =copy.deepcopy(oracle.time_stamps[0:min_length])
                
-    for i in range(len(data)):
+    for i in range(len(copied_data)):
 
-        data[i].Mbit_rates = np.copy(data[i].Mbit_rates[0:min_length]/oracle.Mbit_rates)
-        data[i].time_stamps = np.copy(data[i].time_stamps[0:min_length])
+        copied_data[i] = copy.deepcopy(copied_data[i]) # Make sure the array and the original is not modified.
+
+        copied_data[i].Mbit_rates = copy.deepcopy(copied_data[i].Mbit_rates[0:min_length]/oracle.Mbit_rates)
+        copied_data[i].time_stamps = copy.deepcopy(copied_data[i].time_stamps[0:min_length])
 
 
-    for x in data:
+    for x in copied_data:
         min_goodput = np.zeros(len(x.Mbit_rates)//samples)
         mean_goodput = np.zeros(len(x.Mbit_rates)//samples)
         min_goodput_timestamp = np.zeros(len(x.Mbit_rates)//samples)
@@ -638,7 +651,7 @@ def plot_normalized_goodput(data,oracle : oracle_trace,samples = 15):
     fig.legend()
 
     fig.set_size_inches(7.5, 6)
-    plt.savefig(f"saved_plots/goodput_normalized-{data[0].name}-{data[1].name}.pdf")
+    plt.savefig(f"saved_plots/goodput_normalized-{copied_data[0].name}-{copied_data[1].name}.pdf")
     #plt.show()
 
 if __name__ == "__main__":
@@ -651,25 +664,46 @@ if __name__ == "__main__":
 
     handovers = np.load("Handover_times.npy")
 
-    #bbr_test = cca_test_analyser("test_logs/bbr.csv","Std BBRv1",handovers)
+    bbr_standard = cca_test_analyser("test_logs/bbr.csv","Std BBRv1",handovers)
 
     oracle = oracle_trace("/home/frederik/P7-Starlink-TCP/Project/TheaterQ_Traces/20260319_mixed_losssampling_eval.trace","Oracle Rate",handovers,with_p_loss=False)
     cubic_test = cca_test_analyser("test_logs/cubic.csv","Standard Cubic",handovers)
     cubic_interval_old = cca_test_analyser("test_logs/cubic_interval_1000s_prope.csv", "Cubic Predictive (LI)",handovers)
     cubic_interval_0 = cca_test_analyser("test_logs/cubic_interval0.csv", "Cubic Predictive",handovers)
 
-    #cubic_z_score =cca_test_analyser("test_logs/cubic_z_score_e.csv","Cubic Reactive Loss ignore")
-    #cubic_z_score_0 =cca_test_analyser("test_logs/cubic_z_score_e0.csv","Cubic Reactive")
+    cubic_z_score =cca_test_analyser("test_logs/cubic_z_score_e.csv","Cubic Reactive (LI)")
+    cubic_z_score_0 =cca_test_analyser("test_logs/cubic_z_score_e0.csv","Cubic Reactive")
     oracle_with_packet_loss = oracle_trace("/home/frederik/P7-Starlink-TCP/Project/TheaterQ_Traces/20260319_mixed_losssampling_eval.trace","Oracle Rate ()",handovers,with_p_loss=True)
 
-    plot_retrainsmissions([cubic_interval_old,cubic_interval_0,cubic_test])
-
-    plot_min_goodput_interval([cubic_interval_old,cubic_interval_0,cubic_test],samples=15)    
-
-    plot_ecdf_Goodput([cubic_interval_old,cubic_interval_0,cubic_test])
-    plot_ecdf_Goodput([cubic_interval_old,cubic_interval_0,cubic_test],normalize=True,oracle=oracle_with_packet_loss)
 
 
-    plot_normalized_goodput([cubic_interval_old,cubic_interval_0,cubic_test],oracle_with_packet_loss,samples=15)
+
+
+    all_test = [cubic_interval_old,cubic_interval_0,cubic_test,cubic_z_score,cubic_z_score_0,bbr_standard]
+    all_cubic_no_loss = [cubic_test,cubic_interval_old,cubic_z_score_0]
+    all_cubic_with_loss = [cubic_test,cubic_interval_0,cubic_z_score]
+
+    
+
+    # Retransmissions.
+    plot_retrainsmissions(all_test,"allTest")
+    plot_retrainsmissions(all_cubic_no_loss,"all_cubic_no_loss")
+    plot_retrainsmissions(all_cubic_no_loss,"all_cubic_with_loss")
+
+
+
+    
+    
+    plot_ecdf_Goodput(all_cubic_no_loss,"all_cubic_no_loss",normalize=True,oracle=oracle)
+    plot_ecdf_Goodput(all_cubic_no_loss,"all_cubic_no_loss")
+    plot_ecdf_Goodput(all_test,"allTest")
+    plot_ecdf_Goodput(all_test,"allTest",normalize=True,oracle=oracle)
+    plot_ecdf_Goodput(all_test,"allTest2",normalize=True,oracle=oracle)
+
+    # Raw trouhput
+    plot_min_goodput_interval(all_cubic_no_loss,"all_cubic_no_loss",samples=15)  
+    plot_normalized_goodput(all_cubic_no_loss,"all_cubic_no_loss",oracle=oracle,samples=15)
+    plot_normalized_goodput(all_cubic_no_loss,"all_cubic_no_loss2",oracle=oracle,samples=15)
+
 
     print("DONE")
