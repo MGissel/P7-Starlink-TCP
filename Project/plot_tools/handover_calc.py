@@ -24,13 +24,14 @@ def calculate_handovers(path):
     #Places with 0 values will be filled with estimates 
     handover_arr[0, handover_arr[0] == 0] = handover_arr[1, handover_arr[0] == 0]
 
-    print(handover_arr[0][:100])
+    #print(handover_arr[0][:100])
     #np.save("Project/plot_tools/Handover_times.npy", handover_arr[0])
-    plt.plot(time[:200*100], bps[:200*100])
-    plt.show()
+    #plt.plot(time[:200*100], bps[:200*100])
+    #plt.show()
+    return handover_arr[0]
 
 
-def handover_length(path):
+def handover_length(path, plot=False):
     trace = np.loadtxt(path, delimiter=",", usecols=[0,2], dtype=int)
     time = np.cumsum(trace[2000:,0])/1000 #Currently in ms from us 
     bps = trace[2000:,1] #Throughput 
@@ -81,30 +82,13 @@ def handover_length(path):
     print(np.unique(time_diff))
 
 
-    
-    slice_arr = (525*100, 571*100)
-    first_handover_plot = time[slice_arr[0] : slice_arr[1]][bps[slice_arr[0] : slice_arr[1]] == 0][0]
-    plt.rcParams["font.family"] = "cmr10"
-    plt.rcParams["axes.formatter.use_mathtext"] = True
-    
-    plt.figure(figsize=(6, 3))
-    plt.plot(time[slice_arr[0]: slice_arr[1]]/1000, bps[slice_arr[0]: slice_arr[1]]/1000000)#, marker=".", s=10)
-    xticks = ((np.arange(int(first_handover_plot), time[slice_arr[1]], 15000)//1000))
-    xlabels = [f'{int(x)}s' for x in xticks]
-    plt.xticks(xticks, labels=xlabels)
-    #plt.xlabel('Time (s)')
-    plt.ylabel('Throughput (Mbit/s)')
-    plt.title(f"Handover Behavior: mean handover duration {int(mean_handover)} ms, mean interval {int(mean_interval)} ms")
-    plt.tight_layout(pad=0, h_pad=0, w_pad=0)
-    #plt.legend()
-    plt.grid()
-    plt.savefig("Project/plot_tools/Handover_interval.pdf")
-    plt.show()
+    if plot:
+        plot_information(time, bps, mean_handover, mean_interval)
 
         
 
-        
-
+    #Remember that they are offset so 0s == 20s, to avoid synth 
+    return align[0]
     #for i in range(len(handovers)):
        
     
@@ -119,5 +103,33 @@ def resave(path):
 
     np.savetxt(f"{path[:-6]}_debug.trace", new_trace, fmt="%s")
 
+def plot_information(time, bps, mean_handover, mean_interval, slice_arr = (525*100, 571*100)):
+        
+    first_handover_plot = time[slice_arr[0] : slice_arr[1]][bps[slice_arr[0] : slice_arr[1]] == 0][0]
+    plt.rcParams["font.family"] = "cmr10"
+    plt.rcParams["axes.formatter.use_mathtext"] = True
+    
+    plt.figure(figsize=(6, 3))
+    plt.plot(time[slice_arr[0]: slice_arr[1]]/1000, bps[slice_arr[0]: slice_arr[1]]/1000000)#, marker=".", s=10)
+    xticks = ((np.arange(int(first_handover_plot), time[slice_arr[1]], 15000)//1000))
+    xlabels = [f'{int(x)}s' for x in xticks]
+    plt.xticks(xticks, labels=xlabels)
+    #plt.xlabel('Time (s)')
+    plt.ylabel('Throughput (Mbit/s)')
+    plt.title(f"Handover Behavior: mean handover duration {int(mean_handover)} ms, mean interval {int(mean_interval)} ms")
+    plt.tight_layout(pad=0, h_pad=0, w_pad=0)
+    plt.grid()
+    plt.savefig("Project/plot_tools/Handover_interval.pdf")
+    plt.show()
+
+def save_handovers(load_path, save_path):
+    h = handover_length(load_path)
+    h_all = calculate_handovers(load_path)
+
+    np.save(f"{save_path}/handovers.npy", h_all)
+    np.save(f"{save_path}/handovers_reduced.npy", h)
+
+
 path_to_trace = "Project/TheaterQ_Traces/20260319_mixed_losssampling_eval.trace"
-handover_length(path_to_trace)
+save_path = "Project/kernel_cca/kernel_logger"
+save_handovers(path_to_trace, save_path)
