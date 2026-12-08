@@ -2,16 +2,22 @@ import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 import sys 
+from numba import njit
 
-def process_data(test_name):
-    data = np.loadtxt(f"{Path.home()}/P7-Starlink-TCP/Project/kernel_cca/{test_name}/test.log", delimiter=",", dtype=str, usecols=(0,2,4,6,16,18)) #for multiple (0,2,4,6,18,20)
+def process_data(test_name, get_data):
+    if get_data:
+        data = np.loadtxt(f"{Path.home()}/P7-Starlink-TCP/Project/probe_logs/{test_name}_kernel.log", delimiter=",", dtype=str, usecols=(0,2,4,6,16,18)) #for multiple (0,2,4,6,18,20)
+
+    else:
+        data = np.loadtxt(f"{Path.home()}/P7-Starlink-TCP/Project/kernel_cca/{test_name}/test.log", delimiter=",", dtype=str, usecols=(0,2,4,6,16,18)) #for multiple (0,2,4,6,18,20)
+
 
     data[:,0] = np.strings.strip(data[:,0], "[")
     data[:,0] = np.strings.strip(data[:,0], "] ")
     return data.astype(dtype=float)
 
 
-def plot_data(data_matrix, threshold, start, end, compare, relative_time = False):
+def plot_data(data_matrix, threshold, start, end, compare, relative_time = False, handovers = False):
     nrows = np.shape(data_matrix)[1]-3
     fig, ax = plt.subplots(nrows = nrows, ncols=1)
 
@@ -26,13 +32,15 @@ def plot_data(data_matrix, threshold, start, end, compare, relative_time = False
         start += time[0]
         
 
-    end = np.max(time)-end
+    end = time[-1]-end
 
     
 
 
     time_mask = (start < time) & (time < end)
     time = time[time_mask]
+
+
 
     rtt = data_matrix[:,1][time_mask]
     cwnd = data_matrix[:,2][time_mask]
@@ -53,16 +61,30 @@ def plot_data(data_matrix, threshold, start, end, compare, relative_time = False
    
     print(cwnd_matrix) #Printing only relevant lines
 
-    ax[0].vlines(predictions-1, 0, np.max(z_score), colors="black")
-    ax[0].vlines(predictions+1, 0, np.max(z_score), colors="black")
+
+    if handovers:
+        t_handovers, h_count, t_handovers_r = trace_handovers(end-start, 20)
+        ax[0].vlines(t_handovers_r, 0, np.max(z_score), colors="green")
+
+        print(handover_loss_interval(t_handovers_r, 1, cwnd_reduction_times))
+        print(t_handovers[h_count-len(predictions):]-predictions)
+
+
+
+
+    ax[0].vlines(predictions, 0, np.max(z_score), colors="black") #Normally need to minus with offset 
+    #ax[0].vlines(predictions+1, 0, np.max(z_score), colors="black")
+    
     ax[0].hlines(y=threshold, xmin=time[0], xmax=time[-1], colors=["r"])
     ax[0].plot(time, z_score, label=f"z_scores_k")#, marker=".", s=1)
+    
     if compare.any():
         ax[0].plot(time, compare[time_mask], label=f"Window based")#", marker=".", s=1, alpha=0.4)    
 
     
     
     ax[0].scatter(cwnd_reduction_times, threshold*np.ones(len(cwnd_reduction_times)), c="black", marker="x", s=3)
+    ax[0].set_ylim(0, threshold*2)
     ax[0].legend() 
     
     #RTT
@@ -81,6 +103,30 @@ def plot_data(data_matrix, threshold, start, end, compare, relative_time = False
     #plt.savefig(f"{Path.home()}/P7-Starlink-TCP/Project/kernel_cca/{test_name}/test.pdf")
     plt.show()
 
+@njit()
+def handover_loss_interval(handovers, offset, loss_events):
+    #Mask that shows if loss_events within handovers_interval 
+
+    handover_indices = np.searchsorted(handovers+offset, loss_events)
+    time_diff = np.zeros(len(loss_events))
+
+    time_diff_idx = 0
+    for i in range(len(loss_events)):
+        current_loss_event = loss_events[i]
+        current_handover = handovers[handover_indices[i]]
+    
+        if ((current_handover-offset) < current_loss_event) and (current_loss_event < (current_handover+offset)):
+            time_diff[time_diff_idx] = current_loss_event-current_handover
+            time_diff_idx +=1
+
+
+    times = time_diff[:time_diff_idx]
+    return np.mean(times), np.var(times), len(times)/len(loss_events)
+
+
+
+
+@njit(parallel=False)
 def compare_z(rtt, window_size):
     window = np.zeros((window_size))
     rtt_length = len(rtt)
@@ -95,21 +141,37 @@ def compare_z(rtt, window_size):
 
     return z_score
 
+""" def trace_handovers(duration, offset):
+    rows = int(duration //15)
+    #Fix path for start test script 
+    
+    return (np.load("Project/kernel_cca/kernel_logger/handovers.npy")[:rows+1]/1000)+offset, rows+1 
+"""
 
+def trace_handovers(duration, offset):
+    rows = int(duration //15)
+    
+    handovers = (np.load(f"{Path.home()}/P7-Starlink-TCP/Project/kernel_cca/kernel_logger/handovers.npy")[:rows+1]/1000)+offset
+    handovers_reduced = (np.load(f"{Path.home()}/P7-Starlink-TCP/Project/kernel_cca/kernel_logger/handovers_reduced.npy")[:rows+1]/1000)+offset #Should not cause issues with rows, since it is smaller than h_all
+    slice_idx = np.searchsorted(handovers_reduced, handovers[-1])
+    
+    
+    return  handovers, rows+1, handovers_reduced[:slice_idx]
 
-def main(test_name, plotting=True, threshold = 25, slice = (0, 0), compare = False, relative_time = False):
+def main(test_name, get_data=False, plotting=True, threshold = 20, slice = (20, 0), compare = False, relative_time = False, handovers=False):
     compare_arr = np.zeros(1)
     
-    data_matrix = process_data(test_name)
+    data_matrix = process_data(test_name, get_data)
     if compare:
         compare_arr = compare_z(data_matrix[:,1], 400)
-    
 
+    
     if plotting:
-        plot_data(data_matrix, threshold, slice[0], slice[1], compare_arr, relative_time=relative_time)
+        plot_data(data_matrix, threshold, slice[0], slice[1], compare_arr, relative_time, handovers)
 
 
 #test_name = sys.argv[1]
 test_name = "cubic_interval"
-main(test_name, compare=False, relative_time=True)
+#test_name = "cubic_interval_kernel_ignore2"
+main(test_name, get_data=False, compare=False, relative_time=True, handovers=True)
 
