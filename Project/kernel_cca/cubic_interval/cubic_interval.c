@@ -67,9 +67,9 @@ static u32 cube_rtt_scale __read_mostly;
 static u32 beta_scale __read_mostly;
 static u64 cube_factor __read_mostly;
 
-//Z_score calculation 
+//sample / mean score calculation 
 #define WINDOW_SIZE (400)
-#define SCORE_THRESHOLD (25)
+#define SCORE_THRESHOLD (17) //17
 #define CLAMP(x, high) (((x) > (high)) ? (high) : (x))
 
 //Prediction of next handover
@@ -81,7 +81,7 @@ static u64 cube_factor __read_mostly;
 #define HANDOVER_OFFSET_HIGH ((HZ/2))
 
 //For ignoring up to LOSS_THRESHOLD of random noise (NOT HANDOVER)
-#define IGNORE_INTERVAL (10*HZ)
+#define IGNORE_INTERVAL (5*HZ)
 #define LOSS_THRESHOLD (2)
 
 
@@ -357,7 +357,7 @@ tcp_friendliness:
 	ca->cnt = max(ca->cnt, 2U);
 }
 
-__bpf_kfunc static void zscore_cong_avoid(struct sock *sk, u32 ack, u32 acked)
+__bpf_kfunc static void interval_cong_avoid(struct sock *sk, u32 ack, u32 acked)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 	struct bictcp *ca = inet_csk_ca(sk);
@@ -366,10 +366,11 @@ __bpf_kfunc static void zscore_cong_avoid(struct sock *sk, u32 ack, u32 acked)
 	ca->counter = CLAMP(ca->counter+1, WINDOW_SIZE);
 	ca->moving_mean = (tp->rack.rtt_us + CLAMP(ca->counter-1, WINDOW_SIZE-1)*(u64)ca->moving_mean) / ca->counter;
 
+
 	u32 curr_z = (10*(u64)tp->rack.rtt_us)/ca->moving_mean;
 
 	//Checks whether there are a value and if time has exceeded old prediction, so we can make a new one 
-	if ((ca->handover_time != 0) && (tcp_jiffies32 > ca->prediction)){
+	if ((ca->handover_time != 0) && (tcp_jiffies32 > ca->prediction+HANDOVER_OFFSET_HIGH)){
 		ca->handover_counter +=1;
 		ca-> prediction = ca->handover_counter * HANDOVER_INTERVAL + ca->handover_time;
 	}
@@ -378,12 +379,13 @@ __bpf_kfunc static void zscore_cong_avoid(struct sock *sk, u32 ack, u32 acked)
 	if ((tcp_jiffies32 > ca->probe_timer) && (curr_z > SCORE_THRESHOLD)){
 		ca->handover_time = tcp_jiffies32;
 		ca->handover_counter = 0; 
-		ca->probe_timer = tcp_jiffies32 + (120*HZ);
+		ca->probe_timer = tcp_jiffies32 + (10000*HZ); //Removed reprobe 
+		ca->prediction = tcp_jiffies32;
 	}
 
 	if (ca->ignore_start < tcp_jiffies32){
 		ca->loss_event = 0;
-		ca->ignore_start = tcp_jiffies32;
+		ca->ignore_start = tcp_jiffies32+IGNORE_INTERVAL;
 	}
 	
 	printk(KERN_DEBUG ", RTT: ,%u, C_CWND ,%u, z_scores,%u, lmc,%u, prior_cwnd,%u, epoch_start,%u, handovertime,%u, prediction,%u, start_jiffey+30,%u, jiffey,%u", 
@@ -437,7 +439,7 @@ __bpf_kfunc static u32 cubictcp_recalc_ssthresh(struct sock *sk)
 __bpf_kfunc static void cubictcp_state(struct sock *sk, u8 new_state)
 {
 	struct bictcp *ca = inet_csk_ca(sk);
-	if ((new_state == TCP_CA_Loss) && !((ca->prediction-HANDOVER_OFFSET_LOW) < tcp_jiffies32) && (tcp_jiffies32 < (ca->prediction+HANDOVER_OFFSET_HIGH)) && (ca->loss_event > LOSS_THRESHOLD)) {
+	if ((new_state == TCP_CA_Loss) && !(((ca->prediction-HANDOVER_OFFSET_LOW) < tcp_jiffies32) && (tcp_jiffies32 < (ca->prediction+HANDOVER_OFFSET_HIGH))) && (ca->loss_event >= LOSS_THRESHOLD)) {
 		bictcp_reset(inet_csk_ca(sk));
 		bictcp_hystart_reset(sk);
 	}
@@ -558,7 +560,7 @@ __bpf_kfunc static void cubictcp_acked(struct sock *sk, const struct ack_sample 
 static struct tcp_congestion_ops cubictcp __read_mostly = {
 	.init		= cubictcp_init,
 	.ssthresh	= cubictcp_recalc_ssthresh,
-	.cong_avoid	= zscore_cong_avoid,
+	.cong_avoid	= interval_cong_avoid,
 	.set_state	= cubictcp_state,
 	.undo_cwnd	= tcp_reno_undo_cwnd,
 	.cwnd_event	= cubictcp_cwnd_event,
@@ -570,7 +572,7 @@ static struct tcp_congestion_ops cubictcp __read_mostly = {
 BTF_KFUNCS_START(tcp_cubic_check_kfunc_ids)
 BTF_ID_FLAGS(func, cubictcp_init)
 BTF_ID_FLAGS(func, cubictcp_recalc_ssthresh)
-BTF_ID_FLAGS(func, zscore_cong_avoid)
+BTF_ID_FLAGS(func, interval_cong_avoid)
 BTF_ID_FLAGS(func, cubictcp_state)
 BTF_ID_FLAGS(func, cubictcp_cwnd_event)
 BTF_ID_FLAGS(func, cubictcp_acked)
